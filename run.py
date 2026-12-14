@@ -140,7 +140,9 @@ def run_lock(path, *, blocking):
 
 
 @contextmanager
-def open_sidecar(args, settings, log_path):
+def open_sidecar(args, manifest, log_path):
+    settings = manifest["settings"]
+    expected_runtime = manifest["build"].get("runtime_dispatch")
     # A short socket path works with the Unix socket limits on Linux and macOS.
     with tempfile.TemporaryDirectory(prefix="pq-bench-", dir="/tmp") as temporary:
         path = Path(temporary) / "sidecar.sock"
@@ -148,7 +150,7 @@ def open_sidecar(args, settings, log_path):
             start = time.monotonic()
             process = subprocess.Popen(
                 [args.sidecar, "--socket", str(path), "--threads", str(settings["prover_threads"])],
-                stdout=log, stderr=log,
+                stdout=log, stderr=log, env=worker_environment(settings.get("leanvm_tier")),
             )
             connection = None
             try:
@@ -161,6 +163,10 @@ def open_sidecar(args, settings, log_path):
                     client.connect(str(path))
                     with client.makefile("rb") as stream:
                         connection = Sidecar(client, stream)
+                        if expected_runtime is not None:
+                            require(connection.runtime == expected_runtime,
+                                    f"Worker dispatch {connection.runtime!r} differs from "
+                                    f"the run manifest {expected_runtime!r}. See {log_path}")
                         yield connection, time.monotonic() - start
             finally:
                 process.terminate()
@@ -404,7 +410,7 @@ def run_case(args, manifest, size):
 
     result["load_before"] = os.getloadavg()
     log = args.output / "cases" / f"{size}-sidecar.log"
-    with open_sidecar(args, settings, log) as (connection, startup_seconds):
+    with open_sidecar(args, manifest, log) as (connection, startup_seconds):
         result["sidecar_startup_seconds"] = startup_seconds
         children, prove_times, verify_times = [], [], []
         for index, (group, claims) in enumerate(zip(groups, group_claims)):
@@ -547,10 +553,37 @@ def select_sidecar(variants, profile, cpu_flags):
     raise ValueError(f"CPU profile {profile} is unavailable in this image")
 
 
+def worker_environment(tier):
+    env = os.environ.copy()
+    env.pop("LEANVM_TIER", None)
+    if tier is not None:
+        env["LEANVM_TIER"] = tier
+    return env
+
+
+def describe_worker(worker, tier):
+    runtime = json.loads(subprocess.check_output(
+        [worker, "--describe"], text=True, env=worker_environment(tier),
+    ))
+    require(isinstance(runtime, dict) and runtime.get("backend") == "leanvm-in-process",
+            "Expected an in-process leanVM worker description")
+    available = runtime.get("available_tiers")
+    require(isinstance(available, list) and all(isinstance(item, str) for item in available)
+            and runtime.get("cpu_tier") in available,
+            "Worker description must report its selected and available leanVM tiers")
+    return runtime
+
+
 def build_info(args, resources):
     result = json.loads(args.build_info.read_text(encoding="utf-8"))
     require(re.fullmatch("[0-9a-f]{40}", result["leanvm_revision"]), "Missing full leanVM commit SHA")
     require("experimental_prover" in result["sidecar_cargo_features"], "Expected experimental prover build")
+    in_process = result.get("backend") == "leanvm-in-process"
+    if in_process:
+        require(args.cpu_profile == "auto", "The in-process backend uses upstream runtime CPU dispatch; --cpu-profile must be auto")
+        require(not os.environ.get("LEANVM_TIER"), "Unset LEANVM_TIER and use --leanvm-tier to choose a tier")
+    else:
+        require(args.leanvm_tier is None, "--leanvm-tier requires the in-process leanVM backend")
     variants = result.get("sidecar_variants")
     if variants is None:
         variants = [{
@@ -577,10 +610,16 @@ def build_info(args, resources):
         with open(path, "rb") as binary:
             digest = hashlib.file_digest(binary, "sha256").hexdigest()
         require(digest == result[key], f"Executable hash differs from build metadata: {path}")
-    if result.get("backend") == "leanvm-in-process":
-        require(args.cpu_profile == "auto", "The in-process backend uses upstream runtime CPU dispatch; --cpu-profile must be auto")
-        require(not os.environ.get("LEANVM_TIER"), "Unset LEANVM_TIER to match devnet-1 automatic CPU dispatch")
-        runtime = json.loads(subprocess.check_output([args.sidecar, "--describe"], text=True))
+    if in_process:
+        runtime = describe_worker(args.sidecar, None)
+        if args.leanvm_tier is not None:
+            available = runtime["available_tiers"]
+            require(args.leanvm_tier in available,
+                    f"leanVM tier {args.leanvm_tier!r} is unavailable on this CPU and worker build. "
+                    f"Available tiers: {', '.join(available)}")
+            runtime = describe_worker(args.sidecar, args.leanvm_tier)
+            require(runtime["cpu_tier"] == args.leanvm_tier,
+                    f"Worker selected leanVM tier {runtime['cpu_tier']!r} instead of {args.leanvm_tier!r}")
         result["runtime_dispatch"] = runtime
         result["sidecar_cpu_profile"] = runtime["cpu_tier"]
     result["fixture_bundle"] = (
@@ -616,7 +655,10 @@ def get_manifest(args, resources):
         settings["selected_cases"] = case_plan(args.test, args.sizes)
         settings["selected_workload_version"] = WORKLOAD_VERSION
     build = build_info(args, resources)
-    settings["operation_timing"] = "in-process-api-v1" if build.get("backend") == "leanvm-in-process" else "legacy-rpc-v1"
+    if build.get("backend") == "leanvm-in-process":
+        settings.update(operation_timing="in-process-api-v1", leanvm_tier=args.leanvm_tier)
+    else:
+        settings["operation_timing"] = "legacy-rpc-v1"
     compatibility = {"schema_version": 1, "hardware": resources, "build": build, "settings": settings}
     path = args.output / "run.json"
     if path.exists():
@@ -668,6 +710,8 @@ def main():
     parser.add_argument("--build-info", type=Path, default=Path(__file__).with_name("build.json"))
     parser.add_argument("--cpu-profile", choices=CPU_PROFILES, default="auto",
                         help="compiled prover CPU profile (default: use the highest supported in the image)")
+    parser.add_argument("--leanvm-tier", metavar="TIER",
+                        help="force a leanVM tier supported by the in-process worker and CPU (default: upstream automatic dispatch)")
     parser.add_argument("--worker", "--sidecar", dest="sidecar", help="override the selected worker executable with the same digest (--sidecar is a legacy alias)")
     parser.add_argument("--generator", default="pq-geometry-fixtures")
     args = parser.parse_args()

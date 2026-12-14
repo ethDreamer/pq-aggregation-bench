@@ -39,23 +39,58 @@ for test in ('committee-proof', 'slot-merge', 'round2', 'round3', 'prune'):
     assert read_saved_run(root/test/'summary.json')[1] == rows
 print('Selected real proofs, negative checks, reporting and resume isolation verified')
 PY
+backend=$(docker run "${args[@]}" --entrypoint python3 "$image" -c \
+    'import json; print(json.load(open("/opt/pq-bench/build.json")).get("backend", ""))')
+if [[ $backend == leanvm-in-process ]]; then
+    tier_case=(--execution native --test committee-proof --sizes 64 --reps 1)
+    docker run "${args[@]}" "$image" "${tier_case[@]}" --output /results/forced-tier --leanvm-tier base
+    docker run "${args[@]}" "$image" "${tier_case[@]}" --output /results/forced-tier --leanvm-tier base --resume
+    if docker run "${args[@]}" "$image" "${tier_case[@]}" --output /results/forced-tier --resume; then
+        echo "Accepted a switch from forced to automatic tier on resume" >&2; exit 1
+    fi
+    if docker run "${args[@]}" "$image" "${tier_case[@]}" --output /results/invalid-tier \
+            --leanvm-tier no-such-tier > "$smoke_dir/invalid-tier.log" 2>&1; then
+        echo "Accepted an unavailable leanVM tier" >&2; exit 1
+    fi
+    grep -q 'Available tiers:' "$smoke_dir/invalid-tier.log"
+    test ! -e "$smoke_dir/results/invalid-tier/run.json"
+    python3 - "$smoke_dir/results" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+for name, requested in [('committee-proof', None), ('forced-tier', 'base')]:
+    directory = root / name
+    report = json.loads((directory / 'summary.json').read_text())
+    manifest = report['run']
+    runtime = manifest['build']['runtime_dispatch']
+    assert manifest['settings']['leanvm_tier'] == requested
+    assert runtime['cpu_tier'] == (requested or runtime['available_tiers'][0])
+    assert all(case['all_proofs_verified'] for case in report['cases'])
+    for case in report['cases']:
+        rpc = json.loads((directory / 'cases' / f"{case['case_id']}-sidecar.rpc.json").read_text())
+        assert rpc['runtime'] == runtime
+        assert {request['operation'] for request in rpc['requests']} == {'aggregate', 'verify'}
+print('Automatic and forced leanVM dispatch, proofs and resume isolation verified')
+PY
+fi
 # Small 16-message fixture pack independently verifies real signatures and grouping.
 docker run "${args[@]}" --entrypoint pq-geometry-fixtures "$image" /fixtures/multi-smoke 16 2 16
 docker run -i "${args[@]}" --entrypoint python3 "$image" - <<'PY'
-import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
 sys.path.insert(0, '/opt/pq-bench')
 import run
 from environment import hardware
-build = json.loads(Path('/opt/pq-bench/build.json').read_text())
-variant = run.select_sidecar(build['sidecar_variants'], 'auto', set(hardware()['cpu_flags']))
-args = SimpleNamespace(sidecar=variant['binary'], timeout=600)
+args = SimpleNamespace(sidecar=None, generator=run.executable('pq-geometry-fixtures'), timeout=600,
+                       cpu_profile='auto', leanvm_tier=None, build_info=Path('/opt/pq-bench/build.json'))
+manifest = {'build': run.build_info(args, hardware()), 'settings': {'prover_threads': 2}}
 records = [p.read_bytes() for p in sorted(Path('/fixtures/multi-smoke').glob('key-*.bin'))]
 assert len(records) == len({r[:32] for r in records}) == len({r[32:64] for r in records}) == 16
 assert {r[64:68] for r in records} == {(32768).to_bytes(4, 'little')}
-with run.open_sidecar(args, {'prover_threads': 2}, Path('/results/multi-smoke.log')) as (connection, _):
+with run.open_sidecar(args, manifest, Path('/results/multi-smoke.log')) as (connection, _):
     children = [run.prove(connection, [], [r], run.claims_for([r]))[0] for r in records]
     expected = run.claims_for(records)
     pair = run.prove(connection, children, [], expected)[0]

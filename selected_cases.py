@@ -7,7 +7,10 @@ import subprocess
 import time
 
 from fixture_bundle import FIXTURE_FORMAT, RECORD_SIZE, slot_geometry
-from report import format_timing, markdown_table, save_json, save_text, terminal_table, timing_statistics, write_csv
+from report import (
+    format_timing, markdown_table, prover_cpu_description, save_json, save_text, terminal_table,
+    timing_statistics, write_csv,
+)
 
 TESTS = {
     "committee-proof": "Prove one committee at each selected validator geometry",
@@ -79,7 +82,7 @@ def run_selected_case(args, manifest, case):
     expected = engine.claims_for(records)
     all_records = records
     connection_log = args.output / "cases" / f"{case['case_id']}-sidecar.log"
-    with engine.open_sidecar(args, manifest["settings"], connection_log) as (connection, startup):
+    with engine.open_sidecar(args, manifest, connection_log) as (connection, startup):
         result["setup"]["sidecar_startup_seconds"] = startup
         children, child_timings = [], []
         if test != "committee-proof":
@@ -173,7 +176,8 @@ def render_selected(manifest, rows, *, markdown=False):
              f"Runtime OS {hardware['os']} {hardware.get('os_release') or ''}.",
              f"{hardware['logical_cpus_visible']} visible logical CPUs; effective allocation {hardware['effective_cpu_capacity']:g}; prover threads {settings['prover_threads']}.",
              f"Runtime-visible RAM {hardware['memory_visible_bytes'] / 2**30:.1f} GiB." if hardware.get('memory_visible_bytes') else "Runtime-visible RAM unknown.",
-             f"leanVM {build['leanvm_revision']}; bindings {build.get('leanvm_bindings_version')}; CPU profile {build.get('sidecar_cpu_profile', 'unknown')}; log inverse rate {settings['log_inv_rate']}.",
+             f"leanVM {build['leanvm_revision']}. Bindings {build.get('leanvm_bindings_version')}. "
+             f"Prover {prover_cpu_description(build, settings)}. Log inverse rate {settings['log_inv_rate']}.",
              f"Completed {len(rows)}/{len(settings['selected_cases'])} selected cases. Benchmark {build['benchmark_revision']}.", "",
              f"Timing boundary: {settings.get('operation_timing', 'legacy-rpc-v1')}. Raw orchestration timings are in per-case .rpc.json files for in-process runs.",
              "Mean ± sample SD (ms) of warmed selected operations. Initial requests, fixture generation, input proving and verification are outside operation timing.",

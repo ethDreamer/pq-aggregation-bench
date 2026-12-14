@@ -40,8 +40,8 @@ jobs:
           persist-credentials: false
       - name: Confirm native architecture
         run: test "$(uname -m)" = "$EXPECTED_MACHINE"
-      - name: Selection unit tests
-        run: python3 -m unittest -q test_selected_cases
+      - name: Benchmark harness unit tests
+        run: python3 -m unittest -q
       - name: Build and verify the fixture-free image
         if: ${{ !inputs.bundled_image }}
         env:

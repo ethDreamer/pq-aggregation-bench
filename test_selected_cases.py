@@ -79,6 +79,12 @@ class SelectionTests(unittest.TestCase):
         self.assertIsNone(row['operation'])
         self.assertEqual(calls, [(0,2,False)])
 
+    def test_large_committee_proof_only_proves_one_committee(self):
+        row, calls = self.execute('committee-proof', 1048576)
+        self.assertEqual(row['signatures_per_fresh_proof'], 2048)
+        self.assertEqual(row['input_proofs'], 0)
+        self.assertEqual(calls, [(0, 2048, False)] * 3)
+
     def test_plan(self):
         plan = selected.case_plan(['slot-merge', 'merge-16x2048-multi-message'], [8192,64])
         self.assertEqual(len(plan), 3)

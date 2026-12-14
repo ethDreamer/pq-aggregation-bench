@@ -60,6 +60,14 @@ def report_extensions(settings, measured=()):
     return show_improvement, show_round3, show_prune
 
 
+def prover_cpu_description(build, settings):
+    profile = build.get("sidecar_cpu_profile", "unknown")
+    if "leanvm_tier" in settings:
+        selection = "forced" if settings["leanvm_tier"] is not None else "automatic"
+        return f"leanVM tier {profile} ({selection})"
+    return f"CPU profile {profile}"
+
+
 def recorded_operations(rows):
     return {operation for row in rows for operation in ALL_OPERATIONS if row.get(operation)}
 
@@ -247,7 +255,8 @@ def render_mean_stdev(manifest, data, *, markdown=False, width=None):
         release = build.get("leanvm_bindings_version")
         bindings = f"Bindings {release}. " if release else ""
         metadata.append(
-            f"{bindings}Experimental prover, CPU profile {profile}, log inverse rate {settings['log_inv_rate']}."
+            f"{bindings}Experimental prover, {prover_cpu_description(build, settings)}, "
+            f"log inverse rate {settings['log_inv_rate']}."
         )
     if settings.get("operation_timing") == "in-process-api-v1":
         metadata.append("Operation times are internal leanVM API timings; sequence totals are orchestration elapsed times. Per-request backend and socket roundtrip timings are saved in .rpc.json files.")
@@ -494,7 +503,7 @@ def write_report(directory, manifest, rows):
         lines.append("- Operation timings are internal leanVM API calls; paired/full-sequence totals include orchestration. Per-request backend and socket roundtrip measurements are in `.rpc.json` files.")
     if build.get("sidecar_cpu_profile"):
         lines.append(
-            f"- Prover CPU profile `{build['sidecar_cpu_profile']}`. "
+            f"- Prover {prover_cpu_description(build, settings)}. "
             f"Selected binary `{build['sidecar_binary']}`."
         )
     bundle = build.get("fixture_bundle")

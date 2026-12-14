@@ -38,9 +38,31 @@ Cached records are namespaced by fixture format, leanVM SHA, and slot workload. 
 
 The defaults are five timed repeats and one initial request per repeated operation. Set `--threads` for the prover and `--fixture-threads` for fixture preparation. They default to the effective CPU capacity rounded down, with a minimum of one. Fixture workers never exceed the number of keys. `--reps` controls sample count and `--timeout` controls sidecar startup and socket timeouts. For emulated or unverified execution, keep the default `--execution unverified` or declare `--execution emulated` and use the result for correctness checks.
 
-The default backend uses leanVM runtime CPU dispatch on both architectures. Leave `--cpu-profile auto`; old forced profiles and `LEANVM_TIER` overrides are rejected for in-process runs. Reports record the actual upstream tier, available tiers, protocol version, compiler flags, wrapper digest and binary digests. Legacy sidecar builds still support their old CPU-profile flags. Keep hardware and thread counts fixed for comparisons.
+The in-process backend defaults to leanVM automatic CPU dispatch on both architectures. Use `--leanvm-tier TIER` to select an exact upstream tier for a comparison. The worker must support that tier on the current CPU. An unavailable tier fails before fixture preparation and lists the available tiers. Leave `--cpu-profile auto` and unset `LEANVM_TIER` for in-process runs. Legacy sidecar builds use `--cpu-profile`.
+
+`run.json` records the requested tier in `settings.leanvm_tier` (null for automatic) and the effective tier, available tiers and protocol version in `build.runtime_dispatch`. The timing reports show the effective tier and selection mode. Each worker reports its dispatch again in the per-case `.rpc.json` file. Build metadata includes compiler flags, the wrapper digest and binary digests.
 
 Each output directory holds one run. Repeat the command with `--resume` to skip completed rows after interruption. Resume requires the same kernel boot, hardware limits, executable hashes, benchmark code, settings, and case selection. A different machine, reboot, pin, or settings requires a new directory.
+
+### Compare x86 prover tiers
+
+Run these three cases sequentially on the same native AMD64 machine with the same image, thread count, and fixture cache. The machine must expose all three tiers to the container. At `--sizes 1048576`, `committee-proof` proves a single 2,048-signature committee and verifies its output. The `x86v3clmul` and `x86v3gfni` comparison isolates GFNI in the pinned build. Use the `Operation (ms)` column for warmed proving time.
+
+```sh
+# Use an image built from this checkout.
+IMAGE=ethdreamer/pq-aggregation-bench:leanvm-351f7ae42152
+docker run --rm --network none --entrypoint pq-bench-worker "$IMAGE" --describe
+mkdir -p results fixtures
+(
+  set -e
+  for tier in x86avx2 x86v3clmul x86v3gfni; do
+    docker run --rm --network none --user "$(id -u):$(id -g)" \
+      -v "$PWD/results:/results" -v "$PWD/fixtures:/fixtures" "$IMAGE" \
+      --execution native --threads 8 --reps 5 --leanvm-tier "$tier" \
+      --test committee-proof --sizes 1048576 --output "/results/committee-$tier"
+  done
+)
+```
 
 ## Results
 
